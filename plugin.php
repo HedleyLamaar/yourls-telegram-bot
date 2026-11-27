@@ -3,7 +3,7 @@
 Plugin Name: YOURLS Telegram Bot
 Plugin URI: https://github.com/HedleyLamaar/yourls-telegram-bot
 Description: Interactive Telegram bot for creating generic and custom short links, viewing recent links, and receiving optional insert_link notifications.
-Version: 1.1.0
+Version: 1.1.1
 Author: HedleyLamaar
 Author URI: https://github.com/HedleyLamaar
 */
