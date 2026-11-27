@@ -52,12 +52,12 @@ function tbg_tgbot_display_admin_page() {
     echo '</td>';
     echo '</tr>';
 
-    // Allowed Telegram User ID.
+    // Allowed Telegram User ID(s).
     echo '<tr>';
-    echo '<th style="text-align:left;padding-right:16px;"><label for="tbg_tgbot_user_id">Allowed Telegram User ID</label></th>';
+    echo '<th style="text-align:left;padding-right:16px;"><label for="tbg_tgbot_user_id">Allowed Telegram User ID(s)</label></th>';
     echo '<td>';
-    echo '<input type="text" id="tbg_tgbot_user_id" name="tbg_tgbot_user_id" size="30" value="' . yourls_esc_attr( $allowed_user_id ) . '" placeholder="e.g. 123456789" />';
-    echo '<br /><small>Only messages and button clicks from this numeric Telegram User ID will be processed.</small>';
+    echo '<input type="text" id="tbg_tgbot_user_id" name="tbg_tgbot_user_id" size="50" value="' . yourls_esc_attr( $allowed_user_id ) . '" placeholder="e.g. 123456789, 987654321" />';
+    echo '<br /><small>One or more numeric Telegram User IDs separated by commas or semicolons (e.g. <code>123456789, 987654321</code> or <code>123456789; 987654321</code>). Message <code>@userinfobot</code> on Telegram to find a numeric User ID.</small>';
     echo '</td>';
     echo '</tr>';
 
@@ -75,7 +75,7 @@ function tbg_tgbot_display_admin_page() {
     echo '<th style="text-align:left;padding-right:16px;">Link Notifications</th>';
     echo '<td>';
     echo '<label><input type="checkbox" name="tbg_tgbot_notify" value="1"' . ( $notify_enabled ? ' checked="checked"' : '' ) . ' /> Send Telegram notification on <code>insert_link</code></label>';
-    echo '<br /><small>Leave unchecked if you still have <code>yourls-telegram-notifier</code> active. Enable this if you retire the old plugin.</small>';
+    echo '<br /><small>Leave unchecked if you have another Telegram notifier plugin active.</small>';
     echo '<br /><br />';
     echo '<label><input type="checkbox" name="tbg_tgbot_skip_bot_notify" value="1"' . ( $skip_bot_notify ? ' checked="checked"' : '' ) . ' /> Skip duplicate notification when link is created via this bot</label>';
     echo '</td>';
@@ -95,8 +95,9 @@ function tbg_tgbot_save_settings() {
         yourls_update_option( TBG_TGBOT_OPT_TOKEN, $token );
     }
 
-    $user_id = isset( $_POST['tbg_tgbot_user_id'] ) ? preg_replace( '/[^0-9]/', '', (string) $_POST['tbg_tgbot_user_id'] ) : '';
-    yourls_update_option( TBG_TGBOT_OPT_USER_ID, $user_id );
+    $raw_ids    = isset( $_POST['tbg_tgbot_user_id'] ) ? (string) $_POST['tbg_tgbot_user_id'] : '';
+    $parsed_ids = tbg_tgbot_parse_user_ids( $raw_ids );
+    yourls_update_option( TBG_TGBOT_OPT_USER_ID, implode( ', ', $parsed_ids ) );
 
     $secret = isset( $_POST['tbg_tgbot_secret'] ) ? trim( (string) $_POST['tbg_tgbot_secret'] ) : '';
     if ( $secret !== '' ) {

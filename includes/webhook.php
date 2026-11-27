@@ -38,11 +38,10 @@ function tbg_tgbot_handle_loader_failed( $args ) {
         tbg_tgbot_http_exit( 400, 'Bad Request' );
     }
 
-    // Authorize sender against configured Telegram User ID.
-    $allowed_user_id = trim( (string) yourls_get_option( TBG_TGBOT_OPT_USER_ID, '' ) );
-    $sender_id       = tbg_tgbot_extract_sender_id( $update );
+    // Authorize sender against configured Telegram User ID(s).
+    $sender_id = tbg_tgbot_extract_sender_id( $update );
 
-    if ( $allowed_user_id === '' || $sender_id === '' || !hash_equals( $allowed_user_id, $sender_id ) ) {
+    if ( !tbg_tgbot_is_allowed_user( $sender_id ) ) {
         // Silently acknowledge unauthorized updates with 200 OK so Telegram does not retry.
         tbg_tgbot_http_exit( 200, 'OK' );
     }
@@ -115,11 +114,32 @@ function tbg_tgbot_extract_sender_id( $update ) {
 }
 
 /**
- * Load conversation state from the YOURLS options table.
+ * Load all per-chat conversation states from the YOURLS options table.
  *
  * @return array
  */
-function tbg_tgbot_get_state() {
+function tbg_tgbot_get_all_states() {
+    $raw = yourls_get_option( TBG_TGBOT_OPT_STATE, '' );
+    if ( !is_string( $raw ) || $raw === '' ) {
+        return array();
+    }
+
+    $decoded = json_decode( $raw, true );
+    if ( !is_array( $decoded ) || isset( $decoded['step'] ) ) {
+        // Ignore invalid JSON or legacy single-user flat state format.
+        return array();
+    }
+
+    return $decoded;
+}
+
+/**
+ * Load conversation state for a specific chat ID.
+ *
+ * @param string $chat_id Telegram chat ID.
+ * @return array
+ */
+function tbg_tgbot_get_state( $chat_id ) {
     $default = array(
         'step'         => 'idle',
         'url'          => '',
@@ -127,42 +147,44 @@ function tbg_tgbot_get_state() {
         'updated_at'   => 0,
     );
 
-    $raw = yourls_get_option( TBG_TGBOT_OPT_STATE, '' );
-    if ( !is_string( $raw ) || $raw === '' ) {
+    $key = (string) $chat_id;
+    $all = tbg_tgbot_get_all_states();
+
+    if ( !isset( $all[ $key ] ) || !is_array( $all[ $key ] ) ) {
         return $default;
     }
 
-    $decoded = json_decode( $raw, true );
-    if ( !is_array( $decoded ) ) {
-        return $default;
-    }
-
-    return array_merge( $default, $decoded );
+    return array_merge( $default, $all[ $key ] );
 }
 
 /**
- * Persist conversation state in the YOURLS options table.
+ * Persist conversation state for a specific chat ID in the YOURLS options table.
  *
+ * @param string $chat_id      Telegram chat ID.
  * @param string $step         State machine step.
  * @param string $url          Validated destination URL (for custom link flow).
  * @param string $search_query Active search term for paginated search results.
  */
-function tbg_tgbot_set_state( $step, $url = '', $search_query = '' ) {
-    $state = array(
+function tbg_tgbot_set_state( $chat_id, $step, $url = '', $search_query = '' ) {
+    $key         = (string) $chat_id;
+    $all         = tbg_tgbot_get_all_states();
+    $all[ $key ] = array(
         'step'         => (string) $step,
         'url'          => (string) $url,
         'search_query' => (string) $search_query,
         'updated_at'   => time(),
     );
 
-    yourls_update_option( TBG_TGBOT_OPT_STATE, json_encode( $state ) );
+    yourls_update_option( TBG_TGBOT_OPT_STATE, json_encode( $all ) );
 }
 
 /**
- * Reset conversation state back to idle.
+ * Reset conversation state for a specific chat ID back to idle.
+ *
+ * @param string $chat_id Telegram chat ID.
  */
-function tbg_tgbot_reset_state() {
-    tbg_tgbot_set_state( 'idle', '', '' );
+function tbg_tgbot_reset_state( $chat_id ) {
+    tbg_tgbot_set_state( $chat_id, 'idle', '', '' );
 }
 
 /**
@@ -275,8 +297,8 @@ function tbg_tgbot_keyboard_link_types() {
  * @return array
  */
 function tbg_tgbot_keyboard_paginated( $callback_prefix, $page, $total_pages ) {
-    $rows     = array();
-    $nav_row  = array();
+    $rows    = array();
+    $nav_row = array();
 
     if ( $page > 1 ) {
         $nav_row[] = array(
@@ -341,7 +363,7 @@ function tbg_tgbot_process_callback( $callback ) {
     // Handle paginated recent links callbacks (tbg_recent_page:<n>).
     if ( strpos( $data, 'tbg_recent_page:' ) === 0 ) {
         $page = max( 1, (int) substr( $data, strlen( 'tbg_recent_page:' ) ) );
-        tbg_tgbot_reset_state();
+        tbg_tgbot_reset_state( $chat_id );
         tbg_tgbot_send_recent_links( $chat_id, $page, $message_id );
         return;
     }
@@ -349,7 +371,7 @@ function tbg_tgbot_process_callback( $callback ) {
     // Handle paginated search callbacks (tbg_search_page:<n>).
     if ( strpos( $data, 'tbg_search_page:' ) === 0 ) {
         $page  = max( 1, (int) substr( $data, strlen( 'tbg_search_page:' ) ) );
-        $state = tbg_tgbot_get_state();
+        $state = tbg_tgbot_get_state( $chat_id );
         $query = trim( (string) ( $state['search_query'] ?? '' ) );
 
         if ( $query === '' ) {
@@ -367,7 +389,7 @@ function tbg_tgbot_process_callback( $callback ) {
 
     switch ( $data ) {
         case 'tbg_menu_new_link':
-            tbg_tgbot_reset_state();
+            tbg_tgbot_reset_state( $chat_id );
             $text = "Choose how you want to shorten your link:";
             if ( $message_id > 0 ) {
                 tbg_tgbot_edit_message( $chat_id, $message_id, $text, tbg_tgbot_keyboard_link_types() );
@@ -378,12 +400,12 @@ function tbg_tgbot_process_callback( $callback ) {
 
         case 'tbg_recent_links':
             // Backwards compatibility for previously sent menu buttons.
-            tbg_tgbot_reset_state();
+            tbg_tgbot_reset_state( $chat_id );
             tbg_tgbot_send_recent_links( $chat_id, 1, $message_id );
             break;
 
         case 'tbg_menu_search':
-            tbg_tgbot_set_state( 'awaiting_search_query' );
+            tbg_tgbot_set_state( $chat_id, 'awaiting_search_query' );
             tbg_tgbot_send_message(
                 $chat_id,
                 "<b>Search Links</b>\nSend a keyword, URL fragment, or title to search for, or send /cancel to abort."
@@ -391,7 +413,7 @@ function tbg_tgbot_process_callback( $callback ) {
             break;
 
         case 'tbg_mode_generic':
-            tbg_tgbot_set_state( 'awaiting_url_generic' );
+            tbg_tgbot_set_state( $chat_id, 'awaiting_url_generic' );
             tbg_tgbot_send_message(
                 $chat_id,
                 "<b>Make Generic Link</b>\nSend the destination URL (starting with <code>http://</code> or <code>https://</code>), or send /cancel to abort."
@@ -399,7 +421,7 @@ function tbg_tgbot_process_callback( $callback ) {
             break;
 
         case 'tbg_mode_custom':
-            tbg_tgbot_set_state( 'awaiting_url_custom' );
+            tbg_tgbot_set_state( $chat_id, 'awaiting_url_custom' );
             tbg_tgbot_send_message(
                 $chat_id,
                 "<b>Make Custom Link</b>\nStep 1 of 2: Send the destination URL (starting with <code>http://</code> or <code>https://</code>), or send /cancel to abort."
@@ -407,7 +429,7 @@ function tbg_tgbot_process_callback( $callback ) {
             break;
 
         case 'tbg_cancel':
-            tbg_tgbot_reset_state();
+            tbg_tgbot_reset_state( $chat_id );
             tbg_tgbot_send_message(
                 $chat_id,
                 "Action cancelled.",
@@ -431,7 +453,7 @@ function tbg_tgbot_process_message( $message ) {
     }
 
     if ( $text === '' ) {
-        $state = tbg_tgbot_get_state();
+        $state = tbg_tgbot_get_state( $chat_id );
         if ( $state['step'] !== 'idle' ) {
             tbg_tgbot_send_message( $chat_id, "Please send a plain text reply, or send /cancel to abort." );
         }
@@ -446,13 +468,13 @@ function tbg_tgbot_process_message( $message ) {
     }
 
     if ( $command === '/cancel' ) {
-        tbg_tgbot_reset_state();
+        tbg_tgbot_reset_state( $chat_id );
         tbg_tgbot_send_message( $chat_id, "Action cancelled.", tbg_tgbot_keyboard_main() );
         return;
     }
 
     if ( $command === '/start' || $command === '/newlink' ) {
-        tbg_tgbot_reset_state();
+        tbg_tgbot_reset_state( $chat_id );
         tbg_tgbot_send_message(
             $chat_id,
             "<b>YOURLS Link Shortener</b>\nTap below to create a new short link, browse recent links, or search:",
@@ -462,7 +484,7 @@ function tbg_tgbot_process_message( $message ) {
     }
 
     if ( $command === '/recent' || $command === '/last10' ) {
-        tbg_tgbot_reset_state();
+        tbg_tgbot_reset_state( $chat_id );
         tbg_tgbot_send_recent_links( $chat_id, 1 );
         return;
     }
@@ -470,10 +492,10 @@ function tbg_tgbot_process_message( $message ) {
     if ( $command === '/search' || $command === '/find' ) {
         $query = trim( (string) preg_replace( '/^\/\S+\s*/', '', $text ) );
         if ( $query !== '' ) {
-            tbg_tgbot_set_state( 'idle', '', $query );
+            tbg_tgbot_set_state( $chat_id, 'idle', '', $query );
             tbg_tgbot_send_search_results( $chat_id, $query, 1 );
         } else {
-            tbg_tgbot_set_state( 'awaiting_search_query' );
+            tbg_tgbot_set_state( $chat_id, 'awaiting_search_query' );
             tbg_tgbot_send_message(
                 $chat_id,
                 "<b>Search Links</b>\nSend a keyword, URL fragment, or title to search for, or send /cancel to abort."
@@ -482,7 +504,7 @@ function tbg_tgbot_process_message( $message ) {
         return;
     }
 
-    $state = tbg_tgbot_get_state();
+    $state = tbg_tgbot_get_state( $chat_id );
 
     switch ( $state['step'] ) {
         case 'awaiting_url_generic':
@@ -498,7 +520,7 @@ function tbg_tgbot_process_message( $message ) {
             break;
 
         case 'awaiting_search_query':
-            tbg_tgbot_set_state( 'idle', '', $text );
+            tbg_tgbot_set_state( $chat_id, 'idle', '', $text );
             tbg_tgbot_send_search_results( $chat_id, $text, 1 );
             break;
 
@@ -709,7 +731,7 @@ function tbg_tgbot_handle_generic_url( $chat_id, $text ) {
     $result                               = yourls_add_new_link( $url );
     $GLOBALS['tbg_tgbot_suppress_notify'] = false;
 
-    tbg_tgbot_reset_state();
+    tbg_tgbot_reset_state( $chat_id );
     tbg_tgbot_send_creation_result( $chat_id, $result, $url );
 }
 
@@ -729,7 +751,7 @@ function tbg_tgbot_handle_custom_url( $chat_id, $text ) {
         return;
     }
 
-    tbg_tgbot_set_state( 'awaiting_keyword_custom', $url );
+    tbg_tgbot_set_state( $chat_id, 'awaiting_keyword_custom', $url );
     tbg_tgbot_send_message(
         $chat_id,
         "Step 2 of 2: Send your desired custom keyword (without the leading slash), or send /cancel to abort."
@@ -787,7 +809,7 @@ function tbg_tgbot_handle_custom_keyword( $chat_id, $text, $url ) {
         return;
     }
 
-    tbg_tgbot_reset_state();
+    tbg_tgbot_reset_state( $chat_id );
     tbg_tgbot_send_creation_result( $chat_id, $result, $url );
 }
 

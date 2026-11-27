@@ -2,8 +2,8 @@
 /*
 Plugin Name: YOURLS Telegram Bot
 Plugin URI: https://github.com/HedleyLamaar/yourls-telegram-bot
-Description: Interactive Telegram bot for creating generic and custom short links, viewing recent links, and receiving optional insert_link notifications.
-Version: 1.1.1
+Description: Interactive Telegram bot for creating generic and custom short links, browsing/searching links, and receiving optional insert_link notifications.
+Version: 1.2.0
 Author: HedleyLamaar
 Author URI: https://github.com/HedleyLamaar
 */
@@ -35,7 +35,7 @@ require_once TBG_TGBOT_DIR . '/includes/webhook.php';
 // Register admin settings page.
 yourls_add_action( 'plugins_loaded', 'tbg_tgbot_register_admin_page' );
 
-// Intercept webhook requests routed through yourls-loader.php.
+// Intercept webhook requests before YOURLS routes short URLs or fallback plugins.
 yourls_add_action( 'pre_load_template', 'tbg_tgbot_handle_loader_failed', 1 );
 
 // Reserve the webhook slug so it cannot be claimed as a custom short keyword.
@@ -44,11 +44,70 @@ yourls_add_filter( 'keyword_is_reserved', 'tbg_tgbot_reserve_webhook_slug' );
 // Bypass YOURLS IP flood cooldown only during verified Telegram webhook requests.
 yourls_add_filter( 'shunt_check_IP_flood', 'tbg_tgbot_shunt_ip_flood' );
 
-// Optional notification hook compatible with (or replacing) yourls-telegram-notifier.
+// Optional notification hook for newly created links.
 yourls_add_action( 'insert_link', 'tbg_tgbot_on_insert_link' );
 
 // Clean up transient conversation state on plugin deactivation.
 yourls_add_action( 'deactivated_' . yourls_plugin_basename( __FILE__ ), 'tbg_tgbot_on_deactivate' );
+
+/**
+ * Parse a comma- or semicolon-separated string of numeric Telegram User IDs.
+ *
+ * Accepts ";", "; ", ",", ", " (and mixed separators).
+ *
+ * @param string $raw Raw user ID input string.
+ * @return array Unique list of numeric Telegram User ID strings.
+ */
+function tbg_tgbot_parse_user_ids( $raw ) {
+    $parts = preg_split( '/[;,]+/', (string) $raw );
+    if ( !is_array( $parts ) ) {
+        return array();
+    }
+
+    $ids = array();
+    foreach ( $parts as $part ) {
+        $clean = preg_replace( '/[^0-9]/', '', trim( (string) $part ) );
+        if ( $clean !== '' && !in_array( $clean, $ids, true ) ) {
+            $ids[] = $clean;
+        }
+    }
+
+    return $ids;
+}
+
+/**
+ * Retrieve all configured allowed Telegram User IDs.
+ *
+ * @return array
+ */
+function tbg_tgbot_get_allowed_user_ids() {
+    $raw = (string) yourls_get_option( TBG_TGBOT_OPT_USER_ID, '' );
+    return tbg_tgbot_parse_user_ids( $raw );
+}
+
+/**
+ * Check whether an incoming Telegram sender ID is authorized using constant-time comparison.
+ *
+ * @param string $sender_id Incoming Telegram user ID.
+ * @return bool
+ */
+function tbg_tgbot_is_allowed_user( $sender_id ) {
+    $sender_id = trim( (string) $sender_id );
+    if ( $sender_id === '' ) {
+        return false;
+    }
+
+    $allowed_ids = tbg_tgbot_get_allowed_user_ids();
+    $matched     = false;
+
+    foreach ( $allowed_ids as $allowed_id ) {
+        if ( hash_equals( $allowed_id, $sender_id ) ) {
+            $matched = true;
+        }
+    }
+
+    return $matched;
+}
 
 /**
  * Reserve the webhook path as a protected keyword.
@@ -112,8 +171,8 @@ function tbg_tgbot_on_insert_link( $args ) {
         return;
     }
 
-    $chat_id = (string) yourls_get_option( TBG_TGBOT_OPT_USER_ID, '' );
-    if ( $chat_id === '' ) {
+    $chat_ids = tbg_tgbot_get_allowed_user_ids();
+    if ( empty( $chat_ids ) ) {
         return;
     }
 
@@ -126,5 +185,7 @@ function tbg_tgbot_on_insert_link( $args ) {
         $message .= "\nTitle: " . tbg_tgbot_escape_html( $title );
     }
 
-    tbg_tgbot_send_message( $chat_id, $message );
+    foreach ( $chat_ids as $chat_id ) {
+        tbg_tgbot_send_message( $chat_id, $message );
+    }
 }
