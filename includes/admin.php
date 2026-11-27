@@ -54,10 +54,10 @@ function tbg_tgbot_display_admin_page() {
 
     // Allowed Telegram User ID(s).
     echo '<tr>';
-    echo '<th style="text-align:left;padding-right:16px;"><label for="tbg_tgbot_user_id">Allowed Telegram User ID(s)</label></th>';
+    echo '<th style="text-align:left;padding-right:16px;vertical-align:top;padding-top:4px;"><label for="tbg_tgbot_user_id">Allowed Telegram User ID(s)</label></th>';
     echo '<td>';
     echo '<input type="text" id="tbg_tgbot_user_id" name="tbg_tgbot_user_id" size="50" value="' . yourls_esc_attr( $allowed_user_id ) . '" placeholder="e.g. 123456789, 987654321" />';
-    echo '<br /><small>One or more numeric Telegram User IDs separated by commas or semicolons (e.g. <code>123456789, 987654321</code> or <code>123456789; 987654321</code>). Message <code>@userinfobot</code> on Telegram to find a numeric User ID.</small>';
+    echo '<br /><small>One or more numeric Telegram User IDs separated by commas or semicolons (e.g. <code>123456789, 987654321</code> or <code>123456789; 987654321</code>). Message <code>@userinfobot</code> on Telegram to find a numeric User ID.<br /><br /><strong>NOTE:</strong> All listed users share access to the same YOURLS link pool (creating, browsing, and searching all links, plus receiving link notifications if enabled), but they do not receive YOURLS admin panel access and cannot change settings, edit, or delete links.</small>';
     echo '</td>';
     echo '</tr>';
 
