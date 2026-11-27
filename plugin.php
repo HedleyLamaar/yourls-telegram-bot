@@ -1,9 +1,9 @@
 <?php
 /*
-Plugin Name: YOURLS Telegram Bot
+Plugin Name: Telegram Bot
 Plugin URI: https://github.com/HedleyLamaar/yourls-telegram-bot
-Description: Interactive Telegram bot for creating generic and custom short links, browsing/searching links, and receiving optional insert_link notifications.
-Version: 1.2.0
+Description: Interactive Telegram bot for creating generic and custom short links, browsing/searching links and stats, and receiving optional insert_link notifications.
+Version: 1.3.0
 Author: HedleyLamaar
 Author URI: https://github.com/HedleyLamaar
 */
@@ -22,6 +22,9 @@ define( 'TBG_TGBOT_OPT_USER_ID', 'tbg_tgbot_allowed_user_id' );
 define( 'TBG_TGBOT_OPT_SECRET', 'tbg_tgbot_webhook_secret' );
 define( 'TBG_TGBOT_OPT_NOTIFY', 'tbg_tgbot_notify_insert_link' );
 define( 'TBG_TGBOT_OPT_SKIP_BOT_NOTIFY', 'tbg_tgbot_skip_bot_notify' );
+define( 'TBG_TGBOT_OPT_SHOW_TITLE', 'tbg_tgbot_show_title' );
+define( 'TBG_TGBOT_OPT_SHOW_CLICKS', 'tbg_tgbot_show_clicks' );
+define( 'TBG_TGBOT_OPT_STATS_SORT', 'tbg_tgbot_stats_sort' );
 define( 'TBG_TGBOT_OPT_STATE', 'tbg_tgbot_conversation_state' );
 
 // Runtime flags scoped to the current PHP request.

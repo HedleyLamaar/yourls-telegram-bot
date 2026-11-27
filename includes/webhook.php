@@ -188,7 +188,32 @@ function tbg_tgbot_reset_state( $chat_id ) {
 }
 
 /**
- * Inline keyboard: top-level Make New Link, Recent Links, and Search Links buttons.
+ * Safely truncate UTF-8 text to a maximum character count, appending "..." when exceeded.
+ *
+ * @param string $text    Raw text string.
+ * @param int    $max_len Maximum characters before ellipsis.
+ * @return string
+ */
+function tbg_tgbot_truncate_text( $text, $max_len ) {
+    $text    = trim( (string) $text );
+    $max_len = (int) $max_len;
+
+    if ( function_exists( 'mb_strlen' ) && function_exists( 'mb_substr' ) ) {
+        if ( mb_strlen( $text, 'UTF-8' ) > $max_len ) {
+            return rtrim( mb_substr( $text, 0, $max_len, 'UTF-8' ) ) . '...';
+        }
+        return $text;
+    }
+
+    if ( strlen( $text ) > $max_len ) {
+        return rtrim( substr( $text, 0, $max_len ) ) . '...';
+    }
+
+    return $text;
+}
+
+/**
+ * Inline keyboard: top-level Make New Link, Recent Links, Search Links, and Stats buttons.
  *
  * @return array
  */
@@ -209,6 +234,10 @@ function tbg_tgbot_keyboard_main() {
                 array(
                     'text'          => 'Search Links',
                     'callback_data' => 'tbg_menu_search',
+                ),
+                array(
+                    'text'          => 'Stats',
+                    'callback_data' => 'tbg_stats_page:1',
                 ),
             ),
         ),
@@ -253,6 +282,10 @@ function tbg_tgbot_keyboard_link_result( $short_url ) {
             'text'          => 'Search Links',
             'callback_data' => 'tbg_menu_search',
         ),
+        array(
+            'text'          => 'Stats',
+            'callback_data' => 'tbg_stats_page:1',
+        ),
     );
 
     return array(
@@ -291,7 +324,7 @@ function tbg_tgbot_keyboard_link_types() {
 /**
  * Inline keyboard: Previous 10 / Next 10 pagination controls plus quick actions.
  *
- * @param string $callback_prefix Callback data prefix ('tbg_recent_page' or 'tbg_search_page').
+ * @param string $callback_prefix Callback data prefix ('tbg_recent_page', 'tbg_search_page', or 'tbg_stats_page').
  * @param int    $page            Current 1-based page number.
  * @param int    $total_pages     Total number of pages.
  * @return array
@@ -327,6 +360,17 @@ function tbg_tgbot_keyboard_paginated( $callback_prefix, $page, $total_pages ) {
             array(
                 'text'          => 'Recent Links',
                 'callback_data' => 'tbg_recent_page:1',
+            ),
+        );
+    } elseif ( $callback_prefix === 'tbg_stats_page' ) {
+        $rows[] = array(
+            array(
+                'text'          => 'Recent Links',
+                'callback_data' => 'tbg_recent_page:1',
+            ),
+            array(
+                'text'          => 'Search Links',
+                'callback_data' => 'tbg_menu_search',
             ),
         );
     } else {
@@ -365,6 +409,14 @@ function tbg_tgbot_process_callback( $callback ) {
         $page = max( 1, (int) substr( $data, strlen( 'tbg_recent_page:' ) ) );
         tbg_tgbot_reset_state( $chat_id );
         tbg_tgbot_send_recent_links( $chat_id, $page, $message_id );
+        return;
+    }
+
+    // Handle paginated stats callbacks (tbg_stats_page:<n>).
+    if ( strpos( $data, 'tbg_stats_page:' ) === 0 ) {
+        $page = max( 1, (int) substr( $data, strlen( 'tbg_stats_page:' ) ) );
+        tbg_tgbot_reset_state( $chat_id );
+        tbg_tgbot_send_stats( $chat_id, $page, $message_id );
         return;
     }
 
@@ -477,7 +529,7 @@ function tbg_tgbot_process_message( $message ) {
         tbg_tgbot_reset_state( $chat_id );
         tbg_tgbot_send_message(
             $chat_id,
-            "<b>YOURLS Link Shortener</b>\nTap below to create a new short link, browse recent links, or search:",
+            "<b>YOURLS Link Shortener</b>\nTap below to create a new short link, browse recent links, search, or view stats:",
             tbg_tgbot_keyboard_main()
         );
         return;
@@ -486,6 +538,12 @@ function tbg_tgbot_process_message( $message ) {
     if ( $command === '/recent' || $command === '/last10' ) {
         tbg_tgbot_reset_state( $chat_id );
         tbg_tgbot_send_recent_links( $chat_id, 1 );
+        return;
+    }
+
+    if ( $command === '/stats' ) {
+        tbg_tgbot_reset_state( $chat_id );
+        tbg_tgbot_send_stats( $chat_id, 1 );
         return;
     }
 
@@ -527,7 +585,7 @@ function tbg_tgbot_process_message( $message ) {
         default:
             tbg_tgbot_send_message(
                 $chat_id,
-                "Use /newlink, /recent, /search, or tap a button below.",
+                "Use /newlink, /recent, /search, /stats, or tap a button below.",
                 tbg_tgbot_keyboard_main()
             );
             break;
@@ -535,10 +593,10 @@ function tbg_tgbot_process_message( $message ) {
 }
 
 /**
- * Format a page of YOURLS link rows with hyperlinked short URLs.
+ * Format a page of YOURLS link rows with hyperlinked short URLs and optional title/click rows.
  *
  * @param string $escaped_header Pre-escaped HTML header label.
- * @param array  $rows           Array of DB row objects (keyword, url, clicks).
+ * @param array  $rows           Array of DB row objects (keyword, url, title, clicks).
  * @param int    $offset         Zero-based SQL offset.
  * @param int    $total          Total matching rows.
  * @param int    $page           Current 1-based page number.
@@ -546,6 +604,9 @@ function tbg_tgbot_process_message( $message ) {
  * @return string
  */
 function tbg_tgbot_format_links_list( $escaped_header, $rows, $offset, $total, $page, $total_pages ) {
+    $show_title  = yourls_get_option( TBG_TGBOT_OPT_SHOW_TITLE, '1' ) === '1';
+    $show_clicks = yourls_get_option( TBG_TGBOT_OPT_SHOW_CLICKS, '1' ) === '1';
+
     $start = $offset + 1;
     $end   = $offset + count( $rows );
     $lines = array(
@@ -556,13 +617,62 @@ function tbg_tgbot_format_links_list( $escaped_header, $rows, $offset, $total, $
     foreach ( $rows as $row ) {
         $short_url   = yourls_link( (string) $row->keyword );
         $long_url    = (string) $row->url;
+        $title       = isset( $row->title ) ? trim( (string) $row->title ) : '';
         $clicks      = (int) $row->clicks;
         $safe_short  = tbg_tgbot_escape_html( $short_url );
         $display_url = strlen( $long_url ) > 70 ? substr( $long_url, 0, 67 ) . '...' : $long_url;
         $click_label = $clicks === 1 ? '1 click' : $clicks . ' clicks';
 
-        $lines[] = $index . '. <a href="' . $safe_short . '">' . $safe_short . '</a> (' . $click_label . ")\n"
-            . '   ' . tbg_tgbot_escape_html( $display_url );
+        $first_line = $index . '. <a href="' . $safe_short . '">' . $safe_short . '</a>';
+        if ( !$show_clicks ) {
+            $first_line .= ' (' . $click_label . ')';
+        }
+
+        $entry_lines = array( $first_line );
+
+        if ( $show_title ) {
+            $short_title   = $title !== '' ? tbg_tgbot_truncate_text( $title, 30 ) : '[untitled]';
+            $entry_lines[] = '   <i>' . tbg_tgbot_escape_html( $short_title ) . '</i>';
+        }
+
+        $entry_lines[] = '   ' . tbg_tgbot_escape_html( $display_url );
+
+        if ( $show_clicks ) {
+            $entry_lines[] = '   Clicks: ' . $clicks;
+        }
+
+        $lines[] = implode( "\n", $entry_lines );
+        $index++;
+    }
+
+    return implode( "\n\n", $lines );
+}
+
+/**
+ * Format a compact paginated stats list: numbered short link followed by "(X clicks)".
+ *
+ * @param array $rows        Array of DB row objects (keyword, clicks).
+ * @param int   $offset      Zero-based SQL offset.
+ * @param int   $total       Total rows.
+ * @param int   $page        Current 1-based page number.
+ * @param int   $total_pages Total pages.
+ * @return string
+ */
+function tbg_tgbot_format_stats_list( $rows, $offset, $total, $page, $total_pages ) {
+    $start = $offset + 1;
+    $end   = $offset + count( $rows );
+    $lines = array(
+        "<b>Link Stats</b> (" . $start . "–" . $end . " of " . $total . " · Page " . $page . "/" . $total_pages . ")",
+    );
+
+    $index = $start;
+    foreach ( $rows as $row ) {
+        $short_url   = yourls_link( (string) $row->keyword );
+        $clicks      = (int) $row->clicks;
+        $safe_short  = tbg_tgbot_escape_html( $short_url );
+        $click_label = $clicks === 1 ? '1 click' : $clicks . ' clicks';
+
+        $lines[] = $index . '. <a href="' . $safe_short . '">' . $safe_short . '</a> (' . $click_label . ')';
         $index++;
     }
 
@@ -599,7 +709,7 @@ function tbg_tgbot_send_recent_links( $chat_id, $page = 1, $message_id = 0 ) {
     $offset      = ( $page - 1 ) * $per_page;
 
     $rows = yourls_get_db( 'read-tgbot_recent' )->fetchObjects(
-        "SELECT `keyword`, `url`, `clicks`
+        "SELECT `keyword`, `url`, `title`, `clicks`
          FROM `{$table}`
          ORDER BY `timestamp` DESC, `keyword` DESC
          LIMIT {$per_page} OFFSET {$offset}"
@@ -607,6 +717,57 @@ function tbg_tgbot_send_recent_links( $chat_id, $page = 1, $message_id = 0 ) {
 
     $text     = tbg_tgbot_format_links_list( 'Recent Links', is_array( $rows ) ? $rows : array(), $offset, $total, $page, $total_pages );
     $keyboard = tbg_tgbot_keyboard_paginated( 'tbg_recent_page', $page, $total_pages );
+
+    if ( $message_id > 0 ) {
+        tbg_tgbot_edit_message( $chat_id, $message_id, $text, $keyboard );
+    } else {
+        tbg_tgbot_send_message( $chat_id, $text, $keyboard );
+    }
+}
+
+/**
+ * Send or update a paginated list of link stats ordered by the configured sort option.
+ *
+ * @param string $chat_id    Telegram chat ID.
+ * @param int    $page       1-based page number.
+ * @param int    $message_id Optional existing message ID to edit in place.
+ */
+function tbg_tgbot_send_stats( $chat_id, $page = 1, $message_id = 0 ) {
+    $table    = YOURLS_DB_TABLE_URL;
+    $per_page = 10;
+
+    $total = (int) yourls_get_db( 'read-tgbot_stats_count' )->fetchValue(
+        "SELECT COUNT(*) FROM `{$table}`"
+    );
+
+    if ( $total === 0 ) {
+        $empty_text = "No short links found in the database yet.";
+        if ( $message_id > 0 ) {
+            tbg_tgbot_edit_message( $chat_id, $message_id, $empty_text, tbg_tgbot_keyboard_main() );
+        } else {
+            tbg_tgbot_send_message( $chat_id, $empty_text, tbg_tgbot_keyboard_main() );
+        }
+        return;
+    }
+
+    $total_pages = max( 1, (int) ceil( $total / $per_page ) );
+    $page        = max( 1, min( (int) $page, $total_pages ) );
+    $offset      = ( $page - 1 ) * $per_page;
+
+    $stats_sort = (string) yourls_get_option( TBG_TGBOT_OPT_STATS_SORT, 'clicks' );
+    $order_by   = $stats_sort === 'recent'
+        ? '`timestamp` DESC, `keyword` DESC'
+        : '`clicks` DESC, `timestamp` DESC, `keyword` DESC';
+
+    $rows = yourls_get_db( 'read-tgbot_stats' )->fetchObjects(
+        "SELECT `keyword`, `clicks`
+         FROM `{$table}`
+         ORDER BY {$order_by}
+         LIMIT {$per_page} OFFSET {$offset}"
+    );
+
+    $text     = tbg_tgbot_format_stats_list( is_array( $rows ) ? $rows : array(), $offset, $total, $page, $total_pages );
+    $keyboard = tbg_tgbot_keyboard_paginated( 'tbg_stats_page', $page, $total_pages );
 
     if ( $message_id > 0 ) {
         tbg_tgbot_edit_message( $chat_id, $message_id, $text, $keyboard );
@@ -666,7 +827,7 @@ function tbg_tgbot_send_search_results( $chat_id, $query, $page = 1, $message_id
     $offset      = ( $page - 1 ) * $per_page;
 
     $rows = yourls_get_db( 'read-tgbot_search' )->fetchObjects(
-        "SELECT `keyword`, `url`, `clicks`
+        "SELECT `keyword`, `url`, `title`, `clicks`
          FROM `{$table}`
          {$where}
          ORDER BY `timestamp` DESC, `keyword` DESC

@@ -32,6 +32,9 @@ function tbg_tgbot_display_admin_page() {
     $allowed_user_id = (string) yourls_get_option( TBG_TGBOT_OPT_USER_ID, '' );
     $notify_enabled  = yourls_get_option( TBG_TGBOT_OPT_NOTIFY, '0' ) === '1';
     $skip_bot_notify = yourls_get_option( TBG_TGBOT_OPT_SKIP_BOT_NOTIFY, '1' ) === '1';
+    $show_title      = yourls_get_option( TBG_TGBOT_OPT_SHOW_TITLE, '1' ) === '1';
+    $show_clicks     = yourls_get_option( TBG_TGBOT_OPT_SHOW_CLICKS, '1' ) === '1';
+    $stats_sort      = (string) yourls_get_option( TBG_TGBOT_OPT_STATS_SORT, 'clicks' );
     $webhook_url     = yourls_link( TBG_TGBOT_WEBHOOK_SLUG );
 
     $nonce = yourls_create_nonce( 'tbg_tgbot_settings' );
@@ -70,9 +73,32 @@ function tbg_tgbot_display_admin_page() {
     echo '</td>';
     echo '</tr>';
 
+    // Recent Links & Search Results display options.
+    echo '<tr>';
+    echo '<th style="text-align:left;padding-right:16px;vertical-align:top;padding-top:4px;">List Display</th>';
+    echo '<td>';
+    echo '<label><input type="checkbox" name="tbg_tgbot_show_title" value="1"' . ( $show_title ? ' checked="checked"' : '' ) . ' /> Include link title (first 30 characters) in Recent Links and Search Results</label>';
+    echo '<br /><br />';
+    echo '<label><input type="checkbox" name="tbg_tgbot_show_clicks" value="1"' . ( $show_clicks ? ' checked="checked"' : '' ) . ' /> Show click count row at the bottom of each item in Recent Links and Search Results</label>';
+    echo '<br /><small>When unchecked, the click count is appended inline after the short link (e.g. <code>1. https://sho.rt/abc (0 clicks)</code>).</small>';
+    echo '</td>';
+    echo '</tr>';
+
+    // Stats command sort order.
+    echo '<tr>';
+    echo '<th style="text-align:left;padding-right:16px;vertical-align:top;padding-top:4px;"><label for="tbg_tgbot_stats_sort">Stats Sort Order</label></th>';
+    echo '<td>';
+    echo '<select id="tbg_tgbot_stats_sort" name="tbg_tgbot_stats_sort">';
+    echo '<option value="clicks"' . ( $stats_sort === 'clicks' ? ' selected="selected"' : '' ) . '>Most clicks</option>';
+    echo '<option value="recent"' . ( $stats_sort === 'recent' ? ' selected="selected"' : '' ) . '>Most recent</option>';
+    echo '</select>';
+    echo '<br /><small>Controls how links are ordered when running <code>/stats</code>.</small>';
+    echo '</td>';
+    echo '</tr>';
+
     // Optional insert_link notification toggle.
     echo '<tr>';
-    echo '<th style="text-align:left;padding-right:16px;">Link Notifications</th>';
+    echo '<th style="text-align:left;padding-right:16px;vertical-align:top;padding-top:4px;">Link Notifications</th>';
     echo '<td>';
     echo '<label><input type="checkbox" name="tbg_tgbot_notify" value="1"' . ( $notify_enabled ? ' checked="checked"' : '' ) . ' /> Send Telegram notification on <code>insert_link</code></label>';
     echo '<br /><small>Leave unchecked if you have another Telegram notifier plugin active.</small>';
@@ -103,6 +129,18 @@ function tbg_tgbot_save_settings() {
     if ( $secret !== '' ) {
         yourls_update_option( TBG_TGBOT_OPT_SECRET, $secret );
     }
+
+    $show_title = !empty( $_POST['tbg_tgbot_show_title'] ) ? '1' : '0';
+    yourls_update_option( TBG_TGBOT_OPT_SHOW_TITLE, $show_title );
+
+    $show_clicks = !empty( $_POST['tbg_tgbot_show_clicks'] ) ? '1' : '0';
+    yourls_update_option( TBG_TGBOT_OPT_SHOW_CLICKS, $show_clicks );
+
+    $stats_sort = isset( $_POST['tbg_tgbot_stats_sort'] ) ? (string) $_POST['tbg_tgbot_stats_sort'] : 'clicks';
+    if ( !in_array( $stats_sort, array( 'clicks', 'recent' ), true ) ) {
+        $stats_sort = 'clicks';
+    }
+    yourls_update_option( TBG_TGBOT_OPT_STATS_SORT, $stats_sort );
 
     $notify = !empty( $_POST['tbg_tgbot_notify'] ) ? '1' : '0';
     yourls_update_option( TBG_TGBOT_OPT_NOTIFY, $notify );
