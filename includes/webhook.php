@@ -121,9 +121,10 @@ function tbg_tgbot_extract_sender_id( $update ) {
  */
 function tbg_tgbot_get_state() {
     $default = array(
-        'step'       => 'idle',
-        'url'        => '',
-        'updated_at' => 0,
+        'step'         => 'idle',
+        'url'          => '',
+        'search_query' => '',
+        'updated_at'   => 0,
     );
 
     $raw = yourls_get_option( TBG_TGBOT_OPT_STATE, '' );
@@ -142,14 +143,16 @@ function tbg_tgbot_get_state() {
 /**
  * Persist conversation state in the YOURLS options table.
  *
- * @param string $step State machine step.
- * @param string $url  Validated destination URL (for custom link flow).
+ * @param string $step         State machine step.
+ * @param string $url          Validated destination URL (for custom link flow).
+ * @param string $search_query Active search term for paginated search results.
  */
-function tbg_tgbot_set_state( $step, $url = '' ) {
+function tbg_tgbot_set_state( $step, $url = '', $search_query = '' ) {
     $state = array(
-        'step'       => (string) $step,
-        'url'        => (string) $url,
-        'updated_at' => time(),
+        'step'         => (string) $step,
+        'url'          => (string) $url,
+        'search_query' => (string) $search_query,
+        'updated_at'   => time(),
     );
 
     yourls_update_option( TBG_TGBOT_OPT_STATE, json_encode( $state ) );
@@ -159,11 +162,11 @@ function tbg_tgbot_set_state( $step, $url = '' ) {
  * Reset conversation state back to idle.
  */
 function tbg_tgbot_reset_state() {
-    tbg_tgbot_set_state( 'idle', '' );
+    tbg_tgbot_set_state( 'idle', '', '' );
 }
 
 /**
- * Inline keyboard: top-level Make New Link and Last 10 Links buttons.
+ * Inline keyboard: top-level Make New Link, Recent Links, and Search Links buttons.
  *
  * @return array
  */
@@ -176,8 +179,14 @@ function tbg_tgbot_keyboard_main() {
                     'callback_data' => 'tbg_menu_new_link',
                 ),
                 array(
-                    'text'          => 'Last 10 Links',
-                    'callback_data' => 'tbg_recent_links',
+                    'text'          => 'Recent Links',
+                    'callback_data' => 'tbg_recent_page:1',
+                ),
+            ),
+            array(
+                array(
+                    'text'          => 'Search Links',
+                    'callback_data' => 'tbg_menu_search',
                 ),
             ),
         ),
@@ -212,8 +221,15 @@ function tbg_tgbot_keyboard_link_result( $short_url ) {
             'callback_data' => 'tbg_menu_new_link',
         ),
         array(
-            'text'          => 'Last 10 Links',
-            'callback_data' => 'tbg_recent_links',
+            'text'          => 'Recent Links',
+            'callback_data' => 'tbg_recent_page:1',
+        ),
+    );
+
+    $rows[] = array(
+        array(
+            'text'          => 'Search Links',
+            'callback_data' => 'tbg_menu_search',
         ),
     );
 
@@ -251,6 +267,65 @@ function tbg_tgbot_keyboard_link_types() {
 }
 
 /**
+ * Inline keyboard: Previous 10 / Next 10 pagination controls plus quick actions.
+ *
+ * @param string $callback_prefix Callback data prefix ('tbg_recent_page' or 'tbg_search_page').
+ * @param int    $page            Current 1-based page number.
+ * @param int    $total_pages     Total number of pages.
+ * @return array
+ */
+function tbg_tgbot_keyboard_paginated( $callback_prefix, $page, $total_pages ) {
+    $rows     = array();
+    $nav_row  = array();
+
+    if ( $page > 1 ) {
+        $nav_row[] = array(
+            'text'          => '« Previous 10',
+            'callback_data' => $callback_prefix . ':' . ( $page - 1 ),
+        );
+    }
+
+    if ( $page < $total_pages ) {
+        $nav_row[] = array(
+            'text'          => 'Next 10 »',
+            'callback_data' => $callback_prefix . ':' . ( $page + 1 ),
+        );
+    }
+
+    if ( !empty( $nav_row ) ) {
+        $rows[] = $nav_row;
+    }
+
+    if ( $callback_prefix === 'tbg_search_page' ) {
+        $rows[] = array(
+            array(
+                'text'          => 'New Search',
+                'callback_data' => 'tbg_menu_search',
+            ),
+            array(
+                'text'          => 'Recent Links',
+                'callback_data' => 'tbg_recent_page:1',
+            ),
+        );
+    } else {
+        $rows[] = array(
+            array(
+                'text'          => 'Make New Link',
+                'callback_data' => 'tbg_menu_new_link',
+            ),
+            array(
+                'text'          => 'Search Links',
+                'callback_data' => 'tbg_menu_search',
+            ),
+        );
+    }
+
+    return array(
+        'inline_keyboard' => $rows,
+    );
+}
+
+/**
  * Handle inline keyboard button clicks.
  *
  * @param array $callback Telegram callback_query object.
@@ -262,6 +337,33 @@ function tbg_tgbot_process_callback( $callback ) {
     $message_id  = isset( $callback['message']['message_id'] ) ? (int) $callback['message']['message_id'] : 0;
 
     tbg_tgbot_answer_callback( $callback_id );
+
+    // Handle paginated recent links callbacks (tbg_recent_page:<n>).
+    if ( strpos( $data, 'tbg_recent_page:' ) === 0 ) {
+        $page = max( 1, (int) substr( $data, strlen( 'tbg_recent_page:' ) ) );
+        tbg_tgbot_reset_state();
+        tbg_tgbot_send_recent_links( $chat_id, $page, $message_id );
+        return;
+    }
+
+    // Handle paginated search callbacks (tbg_search_page:<n>).
+    if ( strpos( $data, 'tbg_search_page:' ) === 0 ) {
+        $page  = max( 1, (int) substr( $data, strlen( 'tbg_search_page:' ) ) );
+        $state = tbg_tgbot_get_state();
+        $query = trim( (string) ( $state['search_query'] ?? '' ) );
+
+        if ( $query === '' ) {
+            tbg_tgbot_send_message(
+                $chat_id,
+                "That search session has expired. Send /search or tap <b>Search Links</b> to run a new search.",
+                tbg_tgbot_keyboard_main()
+            );
+            return;
+        }
+
+        tbg_tgbot_send_search_results( $chat_id, $query, $page, $message_id );
+        return;
+    }
 
     switch ( $data ) {
         case 'tbg_menu_new_link':
@@ -275,8 +377,17 @@ function tbg_tgbot_process_callback( $callback ) {
             break;
 
         case 'tbg_recent_links':
+            // Backwards compatibility for previously sent menu buttons.
             tbg_tgbot_reset_state();
-            tbg_tgbot_send_recent_links( $chat_id );
+            tbg_tgbot_send_recent_links( $chat_id, 1, $message_id );
+            break;
+
+        case 'tbg_menu_search':
+            tbg_tgbot_set_state( 'awaiting_search_query' );
+            tbg_tgbot_send_message(
+                $chat_id,
+                "<b>Search Links</b>\nSend a keyword, URL fragment, or title to search for, or send /cancel to abort."
+            );
             break;
 
         case 'tbg_mode_generic':
@@ -344,7 +455,7 @@ function tbg_tgbot_process_message( $message ) {
         tbg_tgbot_reset_state();
         tbg_tgbot_send_message(
             $chat_id,
-            "<b>YOURLS Link Shortener</b>\nTap below to create a new short link or view recent links:",
+            "<b>YOURLS Link Shortener</b>\nTap below to create a new short link, browse recent links, or search:",
             tbg_tgbot_keyboard_main()
         );
         return;
@@ -352,7 +463,22 @@ function tbg_tgbot_process_message( $message ) {
 
     if ( $command === '/recent' || $command === '/last10' ) {
         tbg_tgbot_reset_state();
-        tbg_tgbot_send_recent_links( $chat_id );
+        tbg_tgbot_send_recent_links( $chat_id, 1 );
+        return;
+    }
+
+    if ( $command === '/search' || $command === '/find' ) {
+        $query = trim( (string) preg_replace( '/^\/\S+\s*/', '', $text ) );
+        if ( $query !== '' ) {
+            tbg_tgbot_set_state( 'idle', '', $query );
+            tbg_tgbot_send_search_results( $chat_id, $query, 1 );
+        } else {
+            tbg_tgbot_set_state( 'awaiting_search_query' );
+            tbg_tgbot_send_message(
+                $chat_id,
+                "<b>Search Links</b>\nSend a keyword, URL fragment, or title to search for, or send /cancel to abort."
+            );
+        }
         return;
     }
 
@@ -371,10 +497,15 @@ function tbg_tgbot_process_message( $message ) {
             tbg_tgbot_handle_custom_keyword( $chat_id, $text, $state['url'] );
             break;
 
+        case 'awaiting_search_query':
+            tbg_tgbot_set_state( 'idle', '', $text );
+            tbg_tgbot_send_search_results( $chat_id, $text, 1 );
+            break;
+
         default:
             tbg_tgbot_send_message(
                 $chat_id,
-                "Use /newlink, /recent, or tap a button below.",
+                "Use /newlink, /recent, /search, or tap a button below.",
                 tbg_tgbot_keyboard_main()
             );
             break;
@@ -382,43 +513,154 @@ function tbg_tgbot_process_message( $message ) {
 }
 
 /**
- * Fetch and send the 10 most recently created links in YOURLS.
+ * Format a page of YOURLS link rows with hyperlinked short URLs.
  *
- * @param string $chat_id Telegram chat ID.
+ * @param string $escaped_header Pre-escaped HTML header label.
+ * @param array  $rows           Array of DB row objects (keyword, url, clicks).
+ * @param int    $offset         Zero-based SQL offset.
+ * @param int    $total          Total matching rows.
+ * @param int    $page           Current 1-based page number.
+ * @param int    $total_pages    Total pages.
+ * @return string
  */
-function tbg_tgbot_send_recent_links( $chat_id ) {
-    $stats = yourls_get_stats( 'last', 10 );
-    $links = isset( $stats['links'] ) && is_array( $stats['links'] ) ? $stats['links'] : array();
+function tbg_tgbot_format_links_list( $escaped_header, $rows, $offset, $total, $page, $total_pages ) {
+    $start = $offset + 1;
+    $end   = $offset + count( $rows );
+    $lines = array(
+        "<b>" . $escaped_header . "</b> (" . $start . "–" . $end . " of " . $total . " · Page " . $page . "/" . $total_pages . ")",
+    );
 
-    if ( empty( $links ) ) {
+    $index = $start;
+    foreach ( $rows as $row ) {
+        $short_url   = yourls_link( (string) $row->keyword );
+        $long_url    = (string) $row->url;
+        $clicks      = (int) $row->clicks;
+        $safe_short  = tbg_tgbot_escape_html( $short_url );
+        $display_url = strlen( $long_url ) > 70 ? substr( $long_url, 0, 67 ) . '...' : $long_url;
+        $click_label = $clicks === 1 ? '1 click' : $clicks . ' clicks';
+
+        $lines[] = $index . '. <a href="' . $safe_short . '">' . $safe_short . '</a> (' . $click_label . ")\n"
+            . '   ' . tbg_tgbot_escape_html( $display_url );
+        $index++;
+    }
+
+    return implode( "\n\n", $lines );
+}
+
+/**
+ * Send or update a paginated list of the most recently created links in YOURLS.
+ *
+ * @param string $chat_id    Telegram chat ID.
+ * @param int    $page       1-based page number.
+ * @param int    $message_id Optional existing message ID to edit in place.
+ */
+function tbg_tgbot_send_recent_links( $chat_id, $page = 1, $message_id = 0 ) {
+    $table    = YOURLS_DB_TABLE_URL;
+    $per_page = 10;
+
+    $total = (int) yourls_get_db( 'read-tgbot_recent_count' )->fetchValue(
+        "SELECT COUNT(*) FROM `{$table}`"
+    );
+
+    if ( $total === 0 ) {
+        $empty_text = "No short links found in the database yet.";
+        if ( $message_id > 0 ) {
+            tbg_tgbot_edit_message( $chat_id, $message_id, $empty_text, tbg_tgbot_keyboard_main() );
+        } else {
+            tbg_tgbot_send_message( $chat_id, $empty_text, tbg_tgbot_keyboard_main() );
+        }
+        return;
+    }
+
+    $total_pages = max( 1, (int) ceil( $total / $per_page ) );
+    $page        = max( 1, min( (int) $page, $total_pages ) );
+    $offset      = ( $page - 1 ) * $per_page;
+
+    $rows = yourls_get_db( 'read-tgbot_recent' )->fetchObjects(
+        "SELECT `keyword`, `url`, `clicks`
+         FROM `{$table}`
+         ORDER BY `timestamp` DESC, `keyword` DESC
+         LIMIT {$per_page} OFFSET {$offset}"
+    );
+
+    $text     = tbg_tgbot_format_links_list( 'Recent Links', is_array( $rows ) ? $rows : array(), $offset, $total, $page, $total_pages );
+    $keyboard = tbg_tgbot_keyboard_paginated( 'tbg_recent_page', $page, $total_pages );
+
+    if ( $message_id > 0 ) {
+        tbg_tgbot_edit_message( $chat_id, $message_id, $text, $keyboard );
+    } else {
+        tbg_tgbot_send_message( $chat_id, $text, $keyboard );
+    }
+}
+
+/**
+ * Search YOURLS links by keyword, destination URL, or title with 10-per-page pagination.
+ *
+ * @param string $chat_id    Telegram chat ID.
+ * @param string $query      Raw search string.
+ * @param int    $page       1-based page number.
+ * @param int    $message_id Optional existing message ID to edit in place.
+ */
+function tbg_tgbot_send_search_results( $chat_id, $query, $page = 1, $message_id = 0 ) {
+    $query    = trim( (string) $query );
+    $table    = YOURLS_DB_TABLE_URL;
+    $per_page = 10;
+
+    if ( $query === '' ) {
         tbg_tgbot_send_message(
             $chat_id,
-            "No short links found in the database yet.",
+            "Please provide a search term, e.g. <code>/search github</code>.",
             tbg_tgbot_keyboard_main()
         );
         return;
     }
 
-    $lines = array( "<b>Last " . count( $links ) . " Links</b>" );
-    $index = 1;
+    // Escape SQL LIKE wildcards so literal % and _ match as characters.
+    $escaped_like = '%' . str_replace( array( '\\', '%', '_' ), array( '\\\\', '\\%', '\\_' ), $query ) . '%';
+    $binds        = array(
+        'like1' => $escaped_like,
+        'like2' => $escaped_like,
+        'like3' => $escaped_like,
+    );
+    $where = "WHERE `keyword` LIKE :like1 OR `url` LIKE :like2 OR `title` LIKE :like3";
 
-    foreach ( $links as $item ) {
-        $short_url = (string) ( $item['shorturl'] ?? '' );
-        $long_url  = (string) ( $item['url'] ?? '' );
-        $clicks    = (int) ( $item['clicks'] ?? 0 );
+    $total = (int) yourls_get_db( 'read-tgbot_search_count' )->fetchValue(
+        "SELECT COUNT(*) FROM `{$table}` {$where}",
+        $binds
+    );
 
-        // Keep long destination URLs compact so 10 entries stay well within Telegram's 4096-char limit.
-        $display_url = strlen( $long_url ) > 70 ? substr( $long_url, 0, 67 ) . '...' : $long_url;
-        $click_label = $clicks === 1 ? '1 click' : $clicks . ' clicks';
-
-        $lines[] = $index . ". <code>" . tbg_tgbot_escape_html( $short_url ) . "</code> (" . $click_label . ")\n"
-            . "   " . tbg_tgbot_escape_html( $display_url );
-        $index++;
+    if ( $total === 0 ) {
+        $empty_text = "No links matched <code>" . tbg_tgbot_escape_html( $query ) . "</code>.";
+        if ( $message_id > 0 ) {
+            tbg_tgbot_edit_message( $chat_id, $message_id, $empty_text, tbg_tgbot_keyboard_main() );
+        } else {
+            tbg_tgbot_send_message( $chat_id, $empty_text, tbg_tgbot_keyboard_main() );
+        }
+        return;
     }
 
-    $lines[] = "\n<i>Tip: Tap any short URL above to copy it.</i>";
+    $total_pages = max( 1, (int) ceil( $total / $per_page ) );
+    $page        = max( 1, min( (int) $page, $total_pages ) );
+    $offset      = ( $page - 1 ) * $per_page;
 
-    tbg_tgbot_send_message( $chat_id, implode( "\n", $lines ), tbg_tgbot_keyboard_main() );
+    $rows = yourls_get_db( 'read-tgbot_search' )->fetchObjects(
+        "SELECT `keyword`, `url`, `clicks`
+         FROM `{$table}`
+         {$where}
+         ORDER BY `timestamp` DESC, `keyword` DESC
+         LIMIT {$per_page} OFFSET {$offset}",
+        $binds
+    );
+
+    $header   = 'Search: "' . tbg_tgbot_escape_html( $query ) . '"';
+    $text     = tbg_tgbot_format_links_list( $header, is_array( $rows ) ? $rows : array(), $offset, $total, $page, $total_pages );
+    $keyboard = tbg_tgbot_keyboard_paginated( 'tbg_search_page', $page, $total_pages );
+
+    if ( $message_id > 0 ) {
+        tbg_tgbot_edit_message( $chat_id, $message_id, $text, $keyboard );
+    } else {
+        tbg_tgbot_send_message( $chat_id, $text, $keyboard );
+    }
 }
 
 /**
