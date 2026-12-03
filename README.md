@@ -26,7 +26,7 @@ An interactive Telegram bot plugin for self-hosted [YOURLS](https://yourls.org/)
 1. Download or clone this repository into your YOURLS `user/plugins/` directory:
    ```bash
    cd /path/to/yourls/user/plugins
-   git clone [https://github.com/HedleyLamaar/yourls-telegram-bot.git](https://github.com/HedleyLamaar/yourls-telegram-bot.git)
+   git clone [https://github.com/HedleyLamaar/telegram-bot.git](https://github.com/HedleyLamaar/telegram-bot.git)
    ```
 2. Log in to your YOURLS Admin Panel → **Manage Plugins** and click **Activate** next to **YOURLS Telegram Bot**.
 

@@ -1,7 +1,7 @@
 <?php
 /*
 Plugin Name: Telegram Bot
-Plugin URI: https://github.com/HedleyLamaar/yourls-telegram-bot
+Plugin URI: https://github.com/HedleyLamaar/telegram-bot
 Description: Interactive Telegram bot for creating generic and custom short links, browsing/searching links and stats, and receiving optional insert_link notifications.
 Version: 1.3.0
 Author: HedleyLamaar
